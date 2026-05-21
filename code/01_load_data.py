@@ -57,17 +57,24 @@ def _extract_events_tsv_from_zip(zip_path, dest_dir):
     Extract only *_events.tsv files from a ZIP archive.
     Used to pull per-subject event files from sourcedata.zip without
     unpacking gigabytes of raw .mat files.
-    Returns the number of TSV files extracted.
+    Returns the number of TSV files extracted, or -1 if not a valid ZIP.
     """
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        tsv_members = [m for m in zf.namelist()
-                       if m.lower().endswith("_events.tsv")]
-        if not tsv_members:
-            return 0
-        print(f"    Extracting {len(tsv_members)} *_events.tsv files ...")
-        for m in tsv_members:
-            zf.extract(m, dest_dir)
-        return len(tsv_members)
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            tsv_members = [m for m in zf.namelist()
+                           if m.lower().endswith("_events.tsv")]
+            if not tsv_members:
+                return 0
+            print(f"    Extracting {len(tsv_members)} *_events.tsv files ...")
+            for m in tsv_members:
+                zf.extract(m, dest_dir)
+            return len(tsv_members)
+    except zipfile.BadZipFile:
+        # File may be corrupt or a non-ZIP archive (e.g. tar disguised as .zip)
+        magic = open(zip_path, "rb").read(6)
+        print(f"    WARNING: {os.path.basename(zip_path)} is not a valid ZIP "
+              f"(magic bytes: {magic.hex()}) — skipping extraction")
+        return -1
 
 
 def download_liu2024_stroke(save_dir=LIU2024_DIR):
