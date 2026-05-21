@@ -165,17 +165,33 @@ def _extract_liu2024_events(raw, edf_path):
     tsv_path = Path(str(edf_path)).with_name(
         Path(edf_path).stem.replace("_eeg", "") + "_events.tsv"
     )
-    if not tsv_path.exists():
-        # Also try same stem + _events.tsv
-        tsv_path = Path(str(edf_path)).with_suffix("").with_suffix("") \
-                       .parent / (Path(edf_path).stem + "_events.tsv")
-
     if tsv_path.exists():
         events, event_id = _events_from_bids_tsv(str(tsv_path), raw.info["sfreq"])
         if events is not None and len(events) >= 4:
             return events, event_id
 
-    # ── Strategy 2: EDF annotations ──────────────────────────────────────
+    # ── Strategy 2: unnamed trigger channel (Liu2024-specific) ───────────
+    # Liu2024 EDF files have no annotations. Events are stored in an
+    # unnamed channel (index 32) as integer µV steps: 1=left, 2=right, 3=other.
+    try:
+        data = raw.get_data()
+        for i in range(data.shape[0]):
+            codes = np.round(data[i] * 1e6).astype(int)
+            uniq  = np.unique(codes)
+            if 0 in uniq and 2 <= len(uniq) <= 10:
+                changes  = np.diff(codes, prepend=codes[0])
+                onsets   = np.where(changes > 0)[0]
+                ev_codes = codes[onsets]
+                mask     = np.isin(ev_codes, [1, 2])
+                if mask.sum() >= 4:
+                    ev = np.column_stack([onsets[mask],
+                                          np.zeros(mask.sum(), dtype=int),
+                                          ev_codes[mask]])
+                    return ev.astype(int), {"left_hand": 1, "right_hand": 2}
+    except Exception:
+        pass
+
+    # ── Strategy 3: EDF annotations ──────────────────────────────────────
     try:
         events, ann_id = mne.events_from_annotations(raw, verbose=False)
         if len(events) == 0:
@@ -230,7 +246,15 @@ def preprocess_liu2024(edf_dir=LIU2024_DIR):
         try:
             raw = mne.io.read_raw_edf(str(edf_path), preload=True, verbose=False)
 
-            # Keep only EEG channels (drop EOG, misc)
+            # Extract events BEFORE channel selection (trigger ch would be dropped)
+            events, mi_event_id = _extract_liu2024_events(raw, edf_path)
+            if events is None or len(events) < 4:
+                print(f"    [{i}/{len(edf_files)}] {subj_id}: "
+                      f"insufficient MI events ({0 if events is None else len(events)}), skipping")
+                n_skipped += 1
+                continue
+
+            # Keep only EEG channels (drop EOG, stim, misc)
             eeg_idx = mne.pick_types(raw.info, eeg=True, eog=False,
                                      stim=False, exclude="bads")
             raw.pick(eeg_idx)
@@ -250,14 +274,6 @@ def preprocess_liu2024(edf_dir=LIU2024_DIR):
             # Average reference
             raw.set_eeg_reference("average", projection=True, verbose=False)
             raw.apply_proj(verbose=False)
-
-            # Event extraction
-            events, mi_event_id = _extract_liu2024_events(raw, edf_path)
-            if events is None or len(events) < 4:
-                print(f"    [{i}/{len(edf_files)}] {subj_id}: "
-                      f"insufficient MI events ({0 if events is None else len(events)}), skipping")
-                n_skipped += 1
-                continue
 
             epochs = mne.Epochs(raw, events, event_id=mi_event_id,
                                 tmin=TMIN, tmax=TMAX, baseline=BASELINE,
