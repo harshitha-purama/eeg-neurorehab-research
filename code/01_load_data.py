@@ -73,11 +73,22 @@ def download_liu2024_stroke(save_dir=LIU2024_DIR):
 
     print(f"  Found {len(file_list)} file(s) in dataset")
 
+    # Only download files we actually need:
+    #   edffile.zip  → preprocessed EDF files (what we use)
+    #   *.json       → small metadata
+    # Skip sourcedata.zip (raw .mat files, 1.9 GB, not needed for this pipeline)
+    SKIP_KEYWORDS = ("sourcedata", "rawdata", "source_data", "raw_data")
+
     for fi in file_list:
         fname     = fi["name"]
+        fname_low = fname.lower()
         fpath     = os.path.join(save_dir, fname)
         size_mb   = fi.get("size", 0) / 1e6
         dl_url    = fi["download_url"]
+
+        if any(kw in fname_low for kw in SKIP_KEYWORDS):
+            print(f"    SKIP {fname} ({size_mb:.0f} MB) — raw source data not needed")
+            continue
 
         if os.path.exists(fpath):
             print(f"    {fname}: already cached ({size_mb:.0f} MB)")
