@@ -20,7 +20,7 @@ import mne
 
 mne.set_log_level("WARNING")
 
-N_HEALTHY_SUBJECTS   = 10            # PhysioNet has 109; 10 used here
+N_HEALTHY_SUBJECTS   = 109           # use all available PhysioNet subjects
 PHYSIONET_RUNS       = [4, 8, 12]   # Motor imagery runs
 LIU2024_ARTICLE_ID   = "21679035"   # Figshare article ID
 LIU2024_DIR          = "data/liu2024_stroke"
