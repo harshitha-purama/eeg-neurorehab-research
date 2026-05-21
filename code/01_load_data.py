@@ -73,22 +73,11 @@ def download_liu2024_stroke(save_dir=LIU2024_DIR):
 
     print(f"  Found {len(file_list)} file(s) in dataset")
 
-    # Only download files we actually need:
-    #   edffile.zip  → preprocessed EDF files (what we use)
-    #   *.json       → small metadata
-    # Skip sourcedata.zip (raw .mat files, 1.9 GB, not needed for this pipeline)
-    SKIP_KEYWORDS = ("sourcedata", "rawdata", "source_data", "raw_data")
-
     for fi in file_list:
-        fname     = fi["name"]
-        fname_low = fname.lower()
-        fpath     = os.path.join(save_dir, fname)
-        size_mb   = fi.get("size", 0) / 1e6
-        dl_url    = fi["download_url"]
-
-        if any(kw in fname_low for kw in SKIP_KEYWORDS):
-            print(f"    SKIP {fname} ({size_mb:.0f} MB) — raw source data not needed")
-            continue
+        fname   = fi["name"]
+        fpath   = os.path.join(save_dir, fname)
+        size_mb = fi.get("size", 0) / 1e6
+        dl_url  = fi["download_url"]
 
         if os.path.exists(fpath):
             print(f"    {fname}: already cached ({size_mb:.0f} MB)")
@@ -96,13 +85,12 @@ def download_liu2024_stroke(save_dir=LIU2024_DIR):
 
         print(f"    Downloading {fname} ({size_mb:.0f} MB) ...")
         try:
-            r = requests.get(dl_url, stream=True, timeout=300)
+            r = requests.get(dl_url, stream=True, timeout=600)
             r.raise_for_status()
             with open(fpath, "wb") as fh:
                 for chunk in r.iter_content(chunk_size=65536):
                     fh.write(chunk)
 
-            # Unpack any ZIP archives automatically
             if fname.lower().endswith(".zip"):
                 print(f"    Extracting {fname} ...")
                 with zipfile.ZipFile(fpath, "r") as zf:
@@ -113,12 +101,22 @@ def download_liu2024_stroke(save_dir=LIU2024_DIR):
 
     # Collect all EDF files (recursive, case-insensitive)
     edf_files = []
+    tsv_files = []
     for root, _, files in os.walk(save_dir):
         for f in sorted(files):
+            fpath_full = os.path.join(root, f)
             if f.lower().endswith(".edf"):
-                edf_files.append(os.path.join(root, f))
+                edf_files.append(fpath_full)
+            elif f.lower().endswith("_events.tsv"):
+                tsv_files.append(fpath_full)
 
     print(f"  Found {len(edf_files)} EDF file(s) in {save_dir}")
+    print(f"  Found {len(tsv_files)} events TSV file(s)")
+    if tsv_files:
+        print(f"    Example: {tsv_files[0]}")
+    else:
+        print("  WARNING: No _events.tsv files found — event extraction may fail")
+
     return edf_files
 
 
