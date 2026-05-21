@@ -22,6 +22,7 @@ import pickle
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import mne
 from sklearn.preprocessing import LabelEncoder
 
@@ -102,44 +103,100 @@ def preprocess_physionet(subjects):
 
 # ── Stroke: Liu et al. 2024 ───────────────────────────────────────────────────
 
-def _extract_liu2024_events(raw):
+def _events_from_bids_tsv(tsv_path, sfreq):
     """
-    Extract left/right hand MI events from a Liu2024 EDF+ file.
-    Tries multiple annotation-to-event mapping strategies.
-    Returns (events_array, event_id_dict) or (None, None).
+    Load events from a BIDS *_events.tsv file.
+    Columns used: onset (seconds), trial_type (or value/type).
+    Returns (events_array [n,3], event_id_dict) or (None, None).
     """
+    df = pd.read_csv(tsv_path, sep="\t")
+
+    # Find the column that names the condition
+    trial_col = next(
+        (c for c in ("trial_type", "value", "type", "event_type", "condition")
+         if c in df.columns),
+        None,
+    )
+    if trial_col is None or "onset" not in df.columns:
+        return None, None
+
+    unique_types = [str(t) for t in df[trial_col].dropna().unique()]
+
+    # Map condition names → left / right
+    left_vals  = [t for t in unique_types
+                  if any(x in t.lower() for x in ("left", "lh", "769", "mi_l"))]
+    right_vals = [t for t in unique_types
+                  if any(x in t.lower() for x in ("right", "rh", "770", "mi_r"))]
+
+    if not left_vals or not right_vals:
+        # Fall back: first two unique values
+        if len(unique_types) >= 2:
+            left_vals, right_vals = [unique_types[0]], [unique_types[1]]
+        else:
+            return None, None
+
+    event_id = {"left_hand": 1, "right_hand": 2}
+    rows = []
+    for _, row in df.iterrows():
+        tt = str(row[trial_col])
+        if tt in left_vals:
+            code = 1
+        elif tt in right_vals:
+            code = 2
+        else:
+            continue
+        sample = int(round(float(row["onset"]) * sfreq))
+        rows.append([sample, 0, code])
+
+    if not rows:
+        return None, None
+    return np.array(rows, dtype=int), event_id
+
+
+def _extract_liu2024_events(raw, edf_path):
+    """
+    Extract MI events for a Liu2024 subject.
+
+    Priority:
+      1. BIDS *_events.tsv companion file  (Liu2024 is a BIDS dataset)
+      2. EDF annotations (fallback)
+    """
+    # ── Strategy 1: BIDS TSV ──────────────────────────────────────────────
+    tsv_path = Path(str(edf_path)).with_name(
+        Path(edf_path).stem.replace("_eeg", "") + "_events.tsv"
+    )
+    if not tsv_path.exists():
+        # Also try same stem + _events.tsv
+        tsv_path = Path(str(edf_path)).with_suffix("").with_suffix("") \
+                       .parent / (Path(edf_path).stem + "_events.tsv")
+
+    if tsv_path.exists():
+        events, event_id = _events_from_bids_tsv(str(tsv_path), raw.info["sfreq"])
+        if events is not None and len(events) >= 4:
+            return events, event_id
+
+    # ── Strategy 2: EDF annotations ──────────────────────────────────────
     try:
-        events, ann_event_id = mne.events_from_annotations(raw, verbose=False)
-    except Exception:
-        return None, None
+        events, ann_id = mne.events_from_annotations(raw, verbose=False)
+        if len(events) == 0:
+            return None, None
 
-    if len(events) == 0:
-        return None, None
+        left_codes  = [v for k, v in ann_id.items()
+                       if any(x in str(k).lower() for x in ("left", "769", "1"))]
+        right_codes = [v for k, v in ann_id.items()
+                       if any(x in str(k).lower() for x in ("right", "770", "2"))]
 
-    # Strategy 1: annotation strings containing 'left' / 'right'
-    left_codes  = [v for k, v in ann_event_id.items()
-                   if any(x in str(k).lower() for x in ("left",  "l_", "_l", "769"))]
-    right_codes = [v for k, v in ann_event_id.items()
-                   if any(x in str(k).lower() for x in ("right", "r_", "_r", "770"))]
-
-    if left_codes and right_codes:
-        mi_id  = {"left_hand": left_codes[0], "right_hand": right_codes[0]}
-        mask   = np.isin(events[:, 2], left_codes + right_codes)
-        return events[mask], mi_id
-
-    # Strategy 2: numeric codes 1/2 (common in EDF MI datasets)
-    for left_c, right_c in [(1, 2), (2, 1), (769, 770)]:
-        if left_c in ann_event_id.values() and right_c in ann_event_id.values():
-            mi_id = {"left_hand": left_c, "right_hand": right_c}
-            mask  = np.isin(events[:, 2], [left_c, right_c])
+        if left_codes and right_codes:
+            mi_id = {"left_hand": left_codes[0], "right_hand": right_codes[0]}
+            mask  = np.isin(events[:, 2], left_codes + right_codes)
             return events[mask], mi_id
 
-    # Strategy 3: use first two unique event codes as left/right
-    unique = sorted(set(events[:, 2]))
-    if len(unique) >= 2:
-        mi_id = {"left_hand": unique[0], "right_hand": unique[1]}
-        mask  = np.isin(events[:, 2], unique[:2])
-        return events[mask], mi_id
+        unique = sorted(set(events[:, 2]))
+        if len(unique) >= 2:
+            mi_id = {"left_hand": unique[0], "right_hand": unique[1]}
+            return events[np.isin(events[:, 2], unique[:2])], mi_id
+    except Exception:
+        pass
 
     return None, None
 
@@ -195,7 +252,7 @@ def preprocess_liu2024(edf_dir=LIU2024_DIR):
             raw.apply_proj(verbose=False)
 
             # Event extraction
-            events, mi_event_id = _extract_liu2024_events(raw)
+            events, mi_event_id = _extract_liu2024_events(raw, edf_path)
             if events is None or len(events) < 4:
                 print(f"    [{i}/{len(edf_files)}] {subj_id}: "
                       f"insufficient MI events ({0 if events is None else len(events)}), skipping")
