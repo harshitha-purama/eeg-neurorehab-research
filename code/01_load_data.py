@@ -52,6 +52,24 @@ def _figshare_files(article_id):
     return resp.json()
 
 
+def _extract_events_tsv_from_zip(zip_path, dest_dir):
+    """
+    Extract only *_events.tsv files from a ZIP archive.
+    Used to pull per-subject event files from sourcedata.zip without
+    unpacking gigabytes of raw .mat files.
+    Returns the number of TSV files extracted.
+    """
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        tsv_members = [m for m in zf.namelist()
+                       if m.lower().endswith("_events.tsv")]
+        if not tsv_members:
+            return 0
+        print(f"    Extracting {len(tsv_members)} *_events.tsv files ...")
+        for m in tsv_members:
+            zf.extract(m, dest_dir)
+        return len(tsv_members)
+
+
 def download_liu2024_stroke(save_dir=LIU2024_DIR):
     """
     Download Liu et al. 2024 stroke EEG from Figshare.
@@ -78,44 +96,60 @@ def download_liu2024_stroke(save_dir=LIU2024_DIR):
         fpath   = os.path.join(save_dir, fname)
         size_mb = fi.get("size", 0) / 1e6
         dl_url  = fi["download_url"]
+        is_zip  = fname.lower().endswith(".zip")
 
-        if os.path.exists(fpath):
+        if not os.path.exists(fpath):
+            print(f"    Downloading {fname} ({size_mb:.0f} MB) ...")
+            try:
+                r = requests.get(dl_url, stream=True, timeout=600)
+                r.raise_for_status()
+                with open(fpath, "wb") as fh:
+                    for chunk in r.iter_content(chunk_size=65536):
+                        fh.write(chunk)
+            except Exception as exc:
+                print(f"    ERROR downloading {fname}: {exc}")
+                continue
+        else:
             print(f"    {fname}: already cached ({size_mb:.0f} MB)")
-            continue
 
-        print(f"    Downloading {fname} ({size_mb:.0f} MB) ...")
-        try:
-            r = requests.get(dl_url, stream=True, timeout=600)
-            r.raise_for_status()
-            with open(fpath, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=65536):
-                    fh.write(chunk)
-
-            if fname.lower().endswith(".zip"):
-                print(f"    Extracting {fname} ...")
+        # Extract ZIP files.
+        # sourcedata.zip → only pull out *_events.tsv (skip 1.9 GB of .mat)
+        # all other ZIPs → full extraction (idempotent via file-existence check)
+        if is_zip and os.path.exists(fpath):
+            fname_low = fname.lower()
+            if any(kw in fname_low for kw in ("sourcedata", "rawdata", "source_data")):
+                n = _extract_events_tsv_from_zip(fpath, save_dir)
+                if n == 0:
+                    print(f"    (no *_events.tsv inside {fname})")
+            else:
+                # Only extract if we haven't already (check for any extracted content)
                 with zipfile.ZipFile(fpath, "r") as zf:
-                    zf.extractall(save_dir)
+                    first = next((m for m in zf.namelist()
+                                  if not m.endswith("/")), None)
+                    already = first and os.path.exists(os.path.join(save_dir, first))
+                if already:
+                    print(f"    {fname}: already extracted")
+                else:
+                    print(f"    Extracting {fname} ...")
+                    with zipfile.ZipFile(fpath, "r") as zf:
+                        zf.extractall(save_dir)
 
-        except Exception as exc:
-            print(f"    ERROR downloading {fname}: {exc}")
-
-    # Collect all EDF files (recursive, case-insensitive)
-    edf_files = []
-    tsv_files = []
+    # Inventory
+    edf_files, tsv_files = [], []
     for root, _, files in os.walk(save_dir):
         for f in sorted(files):
-            fpath_full = os.path.join(root, f)
+            fp = os.path.join(root, f)
             if f.lower().endswith(".edf"):
-                edf_files.append(fpath_full)
+                edf_files.append(fp)
             elif f.lower().endswith("_events.tsv"):
-                tsv_files.append(fpath_full)
+                tsv_files.append(fp)
 
-    print(f"  Found {len(edf_files)} EDF file(s) in {save_dir}")
-    print(f"  Found {len(tsv_files)} events TSV file(s)")
+    print(f"  Found {len(edf_files)} EDF file(s)")
+    print(f"  Found {len(tsv_files)} *_events.tsv file(s)")
     if tsv_files:
         print(f"    Example: {tsv_files[0]}")
     else:
-        print("  WARNING: No _events.tsv files found — event extraction may fail")
+        print("  WARNING: No _events.tsv files found — event extraction will rely on EDF annotations")
 
     return edf_files
 
