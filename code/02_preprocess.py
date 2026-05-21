@@ -1,61 +1,65 @@
 """
 Step 2: Preprocessing.
 
-Applies to both datasets:
-  - Bandpass filter: 8–30 Hz  (mu + beta motor imagery bands)
-  - Epoching: [TMIN, TMAX] seconds relative to event onset
-  - Artifact rejection: epochs with peak-to-peak amplitude > 150 µV discarded
+Healthy (PhysioNet):
+  - Bandpass 8–30 Hz, epoching 0–4 s, 150 µV artifact rejection
+
+Stroke (Liu et al. 2024, actual acute stroke patients):
+  - Load EDF+ files, drop EOG channels
+  - Resample 500 Hz → 250 Hz
+  - Bandpass 8–30 Hz, epoching 0–4 s
+  - 200 µV artifact rejection (more lenient: stroke EEG is noisier)
+  - Robust event extraction with multiple fallback strategies
 
 Output:
-  data/healthy_epochs.pkl  — dict with X, y, sfreq, subject_ids
-  data/stroke_epochs.pkl   — dict with X, y, sfreq, subject_ids
+  data/healthy_epochs.pkl  — {X, y, sfreq, ch_names, subject_ids}
+  data/stroke_epochs.pkl   — {X, y, sfreq, ch_names, subject_ids}
 """
 
 import os
 import json
 import pickle
+from pathlib import Path
+
 import numpy as np
 import mne
 from sklearn.preprocessing import LabelEncoder
 
 mne.set_log_level("WARNING")
 
-# ── preprocessing parameters ──────────────────────────────────────────────────
-FMIN, FMAX       = 8.0, 30.0       # bandpass Hz
-TMIN, TMAX       = 0.0, 4.0        # epoch window relative to event onset (s)
-BASELINE         = (None, 0)        # baseline correction window
-REJECT_PEAK_PEAK = 150e-6           # 150 µV peak-to-peak amplitude threshold
+# ── parameters ────────────────────────────────────────────────────────────────
+FMIN, FMAX          = 8.0, 30.0
+TMIN, TMAX          = 0.0, 4.0
+BASELINE            = (None, 0)
+REJECT_HEALTHY      = 150e-6     # 150 µV — standard for healthy EEG
+REJECT_STROKE       = 200e-6     # 200 µV — more lenient for noisy stroke EEG
+TARGET_SFREQ        = 250.0      # resample Liu2024 (500 Hz) to this
+LIU2024_DIR         = "data/liu2024_stroke"
 
-PHYSIONET_EVENT_ID = {"T1": 2, "T2": 3}   # T1=left fist, T2=right fist
-PHYSIONET_RUNS     = [4, 8, 12]
+PHYSIONET_EVENT_ID  = {"T1": 2, "T2": 3}
+PHYSIONET_RUNS      = [4, 8, 12]
 
 
-# ── helpers ───────────────────────────────────────────────────────────────────
+# ── shared helpers ────────────────────────────────────────────────────────────
 
-def reject_epochs_by_amplitude(X, threshold=REJECT_PEAK_PEAK):
+def reject_epochs_by_amplitude(X, threshold):
     """
-    Return boolean mask: True where epoch is clean.
-
-    Auto-detects data unit convention:
-      - MNE / PhysioNet: Volts  → threshold = 150e-6 V
-      - MOABB output:    µV     → threshold = 150.0  µV
-    Detection: if median peak-to-peak > 1e-2 (10 mV), data must be in µV.
+    Return boolean mask (True = clean).
+    Auto-detects Volts vs µV: if median amplitude > 10 mV, data is in µV.
     """
-    ptp     = np.max(np.abs(X), axis=-1)   # (n_epochs, n_channels)
-    max_ptp = np.max(ptp, axis=-1)         # (n_epochs,)
-
-    effective_threshold = threshold * 1e6 if np.median(max_ptp) > 1e-2 else threshold
-    print(f"    Artifact threshold: {effective_threshold:.2f}  "
+    ptp     = np.max(np.abs(X), axis=-1)
+    max_ptp = np.max(ptp, axis=-1)
+    eff_thr = threshold * 1e6 if np.median(max_ptp) > 1e-2 else threshold
+    print(f"    Artifact threshold: {eff_thr * 1e6:.0f} µV  "
           f"(data scale ~ {np.median(max_ptp):.2e})")
+    return max_ptp < eff_thr
 
-    return max_ptp < effective_threshold
 
+# ── Healthy: PhysioNet ────────────────────────────────────────────────────────
 
 def preprocess_physionet(subjects):
-    """Load and preprocess PhysioNet healthy subjects."""
     all_X, all_y, all_ids = [], [], []
-    sfreq    = None
-    ch_names = None
+    sfreq = ch_names = None
 
     for subj in subjects:
         try:
@@ -64,42 +68,183 @@ def preprocess_physionet(subjects):
             raw   = mne.concatenate_raws(raws)
             mne.datasets.eegbci.standardize(raw)
 
-            # Bandpass
             raw.filter(FMIN, FMAX, fir_design="firwin", verbose=False)
-
-            # Common average reference
             raw.set_eeg_reference("average", projection=True, verbose=False)
             raw.apply_proj(verbose=False)
 
-            # Events from annotations
             events, _ = mne.events_from_annotations(raw, verbose=False)
+            epochs = mne.Epochs(raw, events, event_id=PHYSIONET_EVENT_ID,
+                                tmin=TMIN, tmax=TMAX, baseline=BASELINE,
+                                preload=True, verbose=False)
 
-            epochs = mne.Epochs(
-                raw, events, event_id=PHYSIONET_EVENT_ID,
-                tmin=TMIN, tmax=TMAX,
-                baseline=BASELINE,
-                preload=True, verbose=False
-            )
+            X = epochs.get_data()
+            y = epochs.events[:, -1] - 2    # 0=left, 1=right
 
-            X = epochs.get_data()              # (n_epochs, n_ch, n_times)
-            y = epochs.events[:, -1] - 2       # 0=left, 1=right
-
-            mask = reject_epochs_by_amplitude(X)
+            mask = reject_epochs_by_amplitude(X, REJECT_HEALTHY)
             X, y = X[mask], y[mask]
 
             if len(X) == 0:
                 print(f"    Subject {subj}: all epochs rejected, skipping")
                 continue
 
-            all_X.append(X)
-            all_y.append(y)
+            all_X.append(X); all_y.append(y)
             all_ids.extend([subj] * len(y))
             sfreq    = epochs.info["sfreq"]
             ch_names = list(epochs.ch_names)
-            print(f"    Subject {subj:>3d}: {len(y)} epochs kept  shape={X.shape}")
+            print(f"    Subject {subj:>3d}: {len(y)} epochs  shape={X.shape}")
 
         except Exception as exc:
             print(f"    Subject {subj:>3d}: ERROR — {exc}")
+
+    return {"X": np.concatenate(all_X), "y": np.concatenate(all_y),
+            "sfreq": sfreq, "subject_ids": np.array(all_ids), "ch_names": ch_names}
+
+
+# ── Stroke: Liu et al. 2024 ───────────────────────────────────────────────────
+
+def _extract_liu2024_events(raw):
+    """
+    Extract left/right hand MI events from a Liu2024 EDF+ file.
+    Tries multiple annotation-to-event mapping strategies.
+    Returns (events_array, event_id_dict) or (None, None).
+    """
+    try:
+        events, ann_event_id = mne.events_from_annotations(raw, verbose=False)
+    except Exception:
+        return None, None
+
+    if len(events) == 0:
+        return None, None
+
+    # Strategy 1: annotation strings containing 'left' / 'right'
+    left_codes  = [v for k, v in ann_event_id.items()
+                   if any(x in str(k).lower() for x in ("left",  "l_", "_l", "769"))]
+    right_codes = [v for k, v in ann_event_id.items()
+                   if any(x in str(k).lower() for x in ("right", "r_", "_r", "770"))]
+
+    if left_codes and right_codes:
+        mi_id  = {"left_hand": left_codes[0], "right_hand": right_codes[0]}
+        mask   = np.isin(events[:, 2], left_codes + right_codes)
+        return events[mask], mi_id
+
+    # Strategy 2: numeric codes 1/2 (common in EDF MI datasets)
+    for left_c, right_c in [(1, 2), (2, 1), (769, 770)]:
+        if left_c in ann_event_id.values() and right_c in ann_event_id.values():
+            mi_id = {"left_hand": left_c, "right_hand": right_c}
+            mask  = np.isin(events[:, 2], [left_c, right_c])
+            return events[mask], mi_id
+
+    # Strategy 3: use first two unique event codes as left/right
+    unique = sorted(set(events[:, 2]))
+    if len(unique) >= 2:
+        mi_id = {"left_hand": unique[0], "right_hand": unique[1]}
+        mask  = np.isin(events[:, 2], unique[:2])
+        return events[mask], mi_id
+
+    return None, None
+
+
+def preprocess_liu2024(edf_dir=LIU2024_DIR):
+    """
+    Load and preprocess Liu et al. 2024 stroke patient EEG.
+
+    Dataset: 50 acute stroke patients, 29 EEG + 2 EOG channels, 500 Hz.
+    Reference: Liu H. et al., Scientific Data 2024.
+               doi:10.1038/s41597-023-02787-8
+    """
+    edf_files = sorted(Path(edf_dir).rglob("*.edf")) + \
+                sorted(Path(edf_dir).rglob("*.EDF"))
+    edf_files = sorted(set(edf_files))
+
+    if not edf_files:
+        raise FileNotFoundError(
+            f"No EDF files in '{edf_dir}'. "
+            "Run code/01_load_data.py first."
+        )
+
+    print(f"  Found {len(edf_files)} EDF file(s) — Liu et al. 2024 stroke dataset")
+
+    all_X, all_y, all_ids = [], [], []
+    sfreq = ch_names = None
+    n_skipped = 0
+
+    for i, edf_path in enumerate(edf_files, start=1):
+        subj_id = edf_path.stem
+        try:
+            raw = mne.io.read_raw_edf(str(edf_path), preload=True, verbose=False)
+
+            # Keep only EEG channels (drop EOG, misc)
+            eeg_idx = mne.pick_types(raw.info, eeg=True, eog=False,
+                                     stim=False, exclude="bads")
+            raw.pick(eeg_idx)
+
+            if raw.info["nchan"] == 0:
+                print(f"    [{i}/{len(edf_files)}] {subj_id}: no EEG channels found")
+                n_skipped += 1
+                continue
+
+            # Resample to standard rate (Liu2024 is 500 Hz)
+            if abs(raw.info["sfreq"] - TARGET_SFREQ) > 1:
+                raw.resample(TARGET_SFREQ, verbose=False)
+
+            # Bandpass
+            raw.filter(FMIN, FMAX, fir_design="firwin", verbose=False)
+
+            # Average reference
+            raw.set_eeg_reference("average", projection=True, verbose=False)
+            raw.apply_proj(verbose=False)
+
+            # Event extraction
+            events, mi_event_id = _extract_liu2024_events(raw)
+            if events is None or len(events) < 4:
+                print(f"    [{i}/{len(edf_files)}] {subj_id}: "
+                      f"insufficient MI events ({0 if events is None else len(events)}), skipping")
+                n_skipped += 1
+                continue
+
+            epochs = mne.Epochs(raw, events, event_id=mi_event_id,
+                                tmin=TMIN, tmax=TMAX, baseline=BASELINE,
+                                preload=True, verbose=False)
+
+            X    = epochs.get_data()
+            codes = list(mi_event_id.values())
+            y    = (epochs.events[:, -1] == codes[1]).astype(int)  # 0=left, 1=right
+
+            mask = reject_epochs_by_amplitude(X, REJECT_STROKE)
+            X, y = X[mask], y[mask]
+
+            if len(X) < 4:
+                print(f"    [{i}/{len(edf_files)}] {subj_id}: "
+                      f"only {len(X)} epochs after rejection, skipping")
+                n_skipped += 1
+                continue
+
+            all_X.append(X); all_y.append(y)
+            all_ids.extend([subj_id] * len(y))
+
+            if sfreq is None:
+                sfreq    = TARGET_SFREQ
+                ch_names = list(epochs.ch_names)
+
+            balance = np.bincount(y.astype(int))
+            print(f"    [{i}/{len(edf_files)}] {subj_id}: "
+                  f"{len(y)} epochs  L={balance[0]} R={balance[1]}  shape={X.shape}")
+
+        except Exception as exc:
+            print(f"    [{i}/{len(edf_files)}] {subj_id}: ERROR — {exc}")
+            n_skipped += 1
+
+    if not all_X:
+        raise RuntimeError(
+            "No epochs extracted from Liu2024 dataset.\n"
+            "Possible causes:\n"
+            "  1. EDF files not yet downloaded — run 01_load_data.py\n"
+            "  2. Event annotation format differs from expected — inspect\n"
+            "     one file manually: mne.io.read_raw_edf('path.edf').annotations"
+        )
+
+    print(f"\n  Total: {len(all_ids)} epochs from "
+          f"{len(edf_files) - n_skipped}/{len(edf_files)} subjects")
 
     return {
         "X":           np.concatenate(all_X),
@@ -107,63 +252,7 @@ def preprocess_physionet(subjects):
         "sfreq":       sfreq,
         "subject_ids": np.array(all_ids),
         "ch_names":    ch_names,
-    }
-
-
-def preprocess_bnci(subjects):
-    """Load and preprocess BNCI2014_001 stroke subjects via MOABB paradigm."""
-    from moabb.datasets  import BNCI2014_001
-    from moabb.paradigms import MotorImagery
-
-    # MotorImagery paradigm applies bandpass + epoching internally
-    paradigm = MotorImagery(
-        events=["left_hand", "right_hand"],
-        n_classes=2,
-        fmin=FMIN,
-        fmax=FMAX,
-        tmin=TMIN,
-        tmax=TMAX,
-        baseline=BASELINE,
-    )
-
-    # BNCI2014_001 always has these 22 channels (BCI Competition IV 2a standard)
-    BNCI_CH_NAMES = [
-        "Fz",  "FC3", "FC1", "FCz", "FC2", "FC4",
-        "C5",  "C3",  "C1",  "Cz",  "C2",  "C4",  "C6",
-        "CP3", "CP1", "CPz", "CP2", "CP4",
-        "P1",  "Pz",  "P2",  "POz",
-    ]
-
-    dataset = BNCI2014_001()
-    X, y_str, metadata = paradigm.get_data(dataset, subjects=subjects, return_epochs=False)
-
-    # Encode string labels → 0 / 1
-    le = LabelEncoder()
-    y  = le.fit_transform(y_str)
-
-    # Artifact rejection
-    mask = reject_epochs_by_amplitude(X)
-    X, y = X[mask], y[mask]
-
-    subject_ids = metadata["subject"].values[mask]
-
-    # Log per-subject stats
-    for subj in subjects:
-        subj_mask = subject_ids == str(subj)
-        n = subj_mask.sum()
-        if n:
-            print(f"    Subject {subj:>3d}: {n} epochs kept")
-
-    # Infer sfreq from paradigm output
-    sfreq = (X.shape[-1] - 1) / (TMAX - TMIN)   # approximate
-
-    return {
-        "X":           X,
-        "y":           y,
-        "sfreq":       sfreq,
-        "subject_ids": subject_ids,
-        "label_map":   {i: cls for i, cls in enumerate(le.classes_)},
-        "ch_names":    BNCI_CH_NAMES,
+        "source":      "Liu2024_stroke_patients",
     }
 
 
@@ -185,10 +274,10 @@ if __name__ == "__main__":
         pickle.dump(healthy, f)
     print(f"  -> Saved: X={healthy['X'].shape}, sfreq={healthy['sfreq']} Hz")
 
-    print("\n[2/2] Stroke subjects (BNCI2014_001) ...")
-    stroke = preprocess_bnci(manifest["stroke_subjects"])
+    print("\n[2/2] Stroke patients (Liu et al. 2024) ...")
+    stroke = preprocess_liu2024(manifest.get("liu2024_dir", LIU2024_DIR))
     with open("data/stroke_epochs.pkl", "wb") as f:
         pickle.dump(stroke, f)
-    print(f"  -> Saved: X={stroke['X'].shape}, sfreq={stroke['sfreq']:.1f} Hz")
+    print(f"  -> Saved: X={stroke['X'].shape}, sfreq={stroke['sfreq']:.0f} Hz")
 
     print("\nStep 2 complete.")

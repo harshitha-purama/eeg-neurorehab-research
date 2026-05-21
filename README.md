@@ -6,14 +6,20 @@
 
 ## Novel Contribution
 
-We quantify the **domain shift** between two populations:
+We quantify the **transfer learning gap** between two populations using real clinical data:
 
 | Population | Dataset | Subjects | Channels | Task |
 |------------|---------|----------|----------|------|
-| Healthy    | PhysioNet EEGBCI (MNE auto-download) | 10 of 109 | 64 EEG | Left / Right hand motor imagery |
-| Stroke / Clinical BCI | BNCI2014_001 via MOABB | 9 | 22 EEG | Left / Right hand motor imagery |
+| Healthy | PhysioNet EEGBCI (MNE auto-download) | 10 of 109 | 64 EEG | Left / Right hand motor imagery |
+| **Acute Stroke Patients** | **Liu et al. 2024** (Figshare auto-download) | **50 confirmed stroke patients** | 29 EEG | Left / Right hand motor imagery |
 
-The **transfer learning gap** — the drop in classifier accuracy when moving from healthy-subject training data to a clinical population — is the central result.
+**Stroke dataset citation:**
+> Liu H., Wei P., Wang H., et al. "An EEG motor imagery dataset for brain computer interface in acute stroke patients." *Scientific Data* **11**, 131 (2024). doi:[10.1038/s41597-023-02787-8](https://doi.org/10.1038/s41597-023-02787-8)
+> Data: [10.6084/m9.figshare.21679035.v5](https://doi.org/10.6084/m9.figshare.21679035.v5)
+
+**Patient demographics:** 39 male / 11 female, mean age 56.7 years (range 30-77), confirmed acute ischemic stroke.
+
+The **transfer learning gap** — classifiers trained on healthy subjects collapse to chance when tested on real stroke patients — is the central finding motivating domain adaptation for BCI neurorehabilitation.
 
 ---
 
