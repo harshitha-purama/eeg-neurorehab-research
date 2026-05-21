@@ -54,7 +54,8 @@ def reject_epochs_by_amplitude(X, threshold=REJECT_PEAK_PEAK):
 def preprocess_physionet(subjects):
     """Load and preprocess PhysioNet healthy subjects."""
     all_X, all_y, all_ids = [], [], []
-    sfreq = None
+    sfreq    = None
+    ch_names = None
 
     for subj in subjects:
         try:
@@ -93,7 +94,8 @@ def preprocess_physionet(subjects):
             all_X.append(X)
             all_y.append(y)
             all_ids.extend([subj] * len(y))
-            sfreq = epochs.info["sfreq"]
+            sfreq    = epochs.info["sfreq"]
+            ch_names = list(epochs.ch_names)
             print(f"    Subject {subj:>3d}: {len(y)} epochs kept  shape={X.shape}")
 
         except Exception as exc:
@@ -104,6 +106,7 @@ def preprocess_physionet(subjects):
         "y":           np.concatenate(all_y),
         "sfreq":       sfreq,
         "subject_ids": np.array(all_ids),
+        "ch_names":    ch_names,
     }
 
 
@@ -122,6 +125,14 @@ def preprocess_bnci(subjects):
         tmax=TMAX,
         baseline=BASELINE,
     )
+
+    # BNCI2014_001 always has these 22 channels (BCI Competition IV 2a standard)
+    BNCI_CH_NAMES = [
+        "Fz",  "FC3", "FC1", "FCz", "FC2", "FC4",
+        "C5",  "C3",  "C1",  "Cz",  "C2",  "C4",  "C6",
+        "CP3", "CP1", "CPz", "CP2", "CP4",
+        "P1",  "Pz",  "P2",  "POz",
+    ]
 
     dataset = BNCI2014_001()
     X, y_str, metadata = paradigm.get_data(dataset, subjects=subjects, return_epochs=False)
@@ -152,6 +163,7 @@ def preprocess_bnci(subjects):
         "sfreq":       sfreq,
         "subject_ids": subject_ids,
         "label_map":   {i: cls for i, cls in enumerate(le.classes_)},
+        "ch_names":    BNCI_CH_NAMES,
     }
 
 
