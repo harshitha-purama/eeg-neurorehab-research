@@ -1,8 +1,5 @@
 # EEG Motor Imagery Classification: Healthy vs Stroke Patients
 
-> Research pipeline for a Q1/Q2 journal paper demonstrating the **transfer learning gap** between EEG motor imagery recorded from healthy subjects and stroke patients.
-
----
 
 ## Novel Contribution
 
