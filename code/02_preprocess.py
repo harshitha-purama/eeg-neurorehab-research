@@ -33,9 +33,22 @@ PHYSIONET_RUNS     = [4, 8, 12]
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 def reject_epochs_by_amplitude(X, threshold=REJECT_PEAK_PEAK):
-    """Return boolean mask: True where epoch is clean."""
-    ptp = np.max(np.abs(X), axis=-1)   # (n_epochs, n_channels)
-    return np.max(ptp, axis=-1) < threshold
+    """
+    Return boolean mask: True where epoch is clean.
+
+    Auto-detects data unit convention:
+      - MNE / PhysioNet: Volts  → threshold = 150e-6 V
+      - MOABB output:    µV     → threshold = 150.0  µV
+    Detection: if median peak-to-peak > 1e-2 (10 mV), data must be in µV.
+    """
+    ptp     = np.max(np.abs(X), axis=-1)   # (n_epochs, n_channels)
+    max_ptp = np.max(ptp, axis=-1)         # (n_epochs,)
+
+    effective_threshold = threshold * 1e6 if np.median(max_ptp) > 1e-2 else threshold
+    print(f"    Artifact threshold: {effective_threshold:.2f}  "
+          f"(data scale ~ {np.median(max_ptp):.2e})")
+
+    return max_ptp < effective_threshold
 
 
 def preprocess_physionet(subjects):
