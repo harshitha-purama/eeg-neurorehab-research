@@ -55,7 +55,7 @@ def fig_accuracy_f1_bars(results):
         ax.legend(fontsize=10); ax.grid(axis="y", alpha=0.3)
 
     fig.suptitle(
-        "EEG Motor Imagery — PhysioNet (Healthy) vs BNCI2014_001 (Stroke)\n"
+        "EEG Motor Imagery — PhysioNet (Healthy) vs Liu et al. 2024 (Acute Stroke)\n"
         "10-fold stratified CV, mean ± std",
         fontsize=13, fontweight="bold", y=1.01)
     fig.tight_layout()
