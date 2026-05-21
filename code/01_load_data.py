@@ -92,11 +92,11 @@ def download_liu2024_stroke(save_dir=LIU2024_DIR):
     print(f"  Querying Figshare article {LIU2024_ARTICLE_ID} ...")
     try:
         file_list = _figshare_files(LIU2024_ARTICLE_ID)
+        print(f"  Found {len(file_list)} file(s) in dataset")
     except Exception as exc:
-        print(f"  ERROR: Figshare API unreachable — {exc}")
-        return []
-
-    print(f"  Found {len(file_list)} file(s) in dataset")
+        print(f"  WARNING: Figshare API unreachable ({exc})")
+        print(f"  Falling back to cached files in {save_dir}/")
+        file_list = []  # skip download loop, still inventory disk below
 
     for fi in file_list:
         fname   = fi["name"]
