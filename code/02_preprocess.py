@@ -254,7 +254,17 @@ def preprocess_liu2024(edf_dir=LIU2024_DIR):
                 n_skipped += 1
                 continue
 
-            # Keep only EEG channels (drop EOG, stim, misc)
+            # Drop EOG and trigger channels explicitly.
+            # MNE reads all Liu2024 channels as EEG type, so pick_types alone
+            # would keep HEOL/HEOR (EOG) and the unnamed trigger channel (ch 32).
+            # The trigger channel encodes the class label → must be removed to
+            # prevent data leakage into PSD/CSP features.
+            to_drop = [ch for ch in raw.ch_names
+                       if ch.upper() in ("HEOL", "HEOR") or ch.strip() == ""]
+            if to_drop:
+                raw.drop_channels(to_drop)
+
+            # Belt-and-suspenders: also drop any remaining non-EEG picks
             eeg_idx = mne.pick_types(raw.info, eeg=True, eog=False,
                                      stim=False, exclude="bads")
             raw.pick(eeg_idx)
