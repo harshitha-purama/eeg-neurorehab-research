@@ -69,6 +69,10 @@ def preprocess_physionet(subjects):
             raw   = mne.concatenate_raws(raws)
             mne.datasets.eegbci.standardize(raw)
 
+            # Some PhysioNet subjects are at 128 Hz; resample all to 160 Hz
+            if abs(raw.info["sfreq"] - TARGET_SFREQ) > 1:
+                raw.resample(TARGET_SFREQ, verbose=False)
+
             raw.filter(FMIN, FMAX, fir_design="firwin", verbose=False)
             raw.set_eeg_reference("average", projection=True, verbose=False)
             raw.apply_proj(verbose=False)
@@ -90,7 +94,7 @@ def preprocess_physionet(subjects):
 
             all_X.append(X); all_y.append(y)
             all_ids.extend([subj] * len(y))
-            sfreq    = epochs.info["sfreq"]
+            sfreq    = TARGET_SFREQ
             ch_names = list(epochs.ch_names)
             print(f"    Subject {subj:>3d}: {len(y)} epochs  shape={X.shape}")
 
