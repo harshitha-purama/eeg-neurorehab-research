@@ -44,7 +44,7 @@ if __name__ == "__main__":
     print("  EEG Motor Imagery Classification Pipeline")
     print("  Healthy Subjects vs Stroke Patients")
     print("=" * 60)
-    print("  Datasets : PhysioNet EEGBCI  +  BNCI2014_001")
+    print("  Datasets : PhysioNet EEGBCI  +  Liu et al. 2024 (stroke)")
     print("  Features : PSD (Welch)  +  CSP (6 components)")
     print("  Models   : SVM, Random Forest, LDA")
     print("  CV       : 10-fold stratified")

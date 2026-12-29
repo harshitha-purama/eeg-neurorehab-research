@@ -9,7 +9,7 @@ Stroke (Liu et al. 2024, actual acute stroke patients):
   - Resample 500 Hz → 250 Hz
   - Bandpass 8–30 Hz, epoching 0–4 s
   - 200 µV artifact rejection (more lenient: stroke EEG is noisier)
-  - Robust event extraction with multiple fallback strategies
+  - Imagery onsets from the trigger channel, hand labels from the events file
 
 Output:
   data/healthy_epochs.pkl  — {X, y, sfreq, ch_names, subject_ids}
@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import requests
 import mne
 from sklearn.preprocessing import LabelEncoder
 
@@ -34,6 +35,7 @@ TMIN, TMAX          = 0.0, 4.0
 BASELINE            = (None, 0)
 REJECT_HEALTHY      = 150e-6     # 150 µV — standard for healthy EEG
 REJECT_STROKE       = 200e-6     # 200 µV — more lenient for noisy stroke EEG
+LIU2024_EVENTS_URL  = "https://ndownloader.figshare.com/files/38516084"
 TARGET_SFREQ        = 250.0      # resample Liu2024 (500 Hz) to this
 LIU2024_DIR         = "data/liu2024_stroke"
 
@@ -107,117 +109,44 @@ def preprocess_physionet(subjects):
 
 # ── Stroke: Liu et al. 2024 ───────────────────────────────────────────────────
 
-def _events_from_bids_tsv(tsv_path, sfreq):
+def load_hand_labels(edf_dir=LIU2024_DIR):
     """
-    Load events from a BIDS *_events.tsv file.
-    Columns used: onset (seconds), trial_type (or value/type).
-    Returns (events_array [n,3], event_id_dict) or (None, None).
+    Hand for each of the 40 imagery trials, in order: 1 = left, 2 = right.
+
+    Read from the dataset's own events file, where `value` is the trial stage
+    (1 = instruction, 2 = imagery, 3 = break) and `trial_type` is the hand.
     """
-    df = pd.read_csv(tsv_path, sep="\t")
-
-    # Find the column that names the condition
-    trial_col = next(
-        (c for c in ("trial_type", "value", "type", "event_type", "condition")
-         if c in df.columns),
-        None,
-    )
-    if trial_col is None or "onset" not in df.columns:
-        return None, None
-
-    unique_types = [str(t) for t in df[trial_col].dropna().unique()]
-
-    # Map condition names → left / right
-    left_vals  = [t for t in unique_types
-                  if any(x in t.lower() for x in ("left", "lh", "769", "mi_l"))]
-    right_vals = [t for t in unique_types
-                  if any(x in t.lower() for x in ("right", "rh", "770", "mi_r"))]
-
-    if not left_vals or not right_vals:
-        # Fall back: first two unique values
-        if len(unique_types) >= 2:
-            left_vals, right_vals = [unique_types[0]], [unique_types[1]]
-        else:
-            return None, None
-
-    event_id = {"left_hand": 1, "right_hand": 2}
-    rows = []
-    for _, row in df.iterrows():
-        tt = str(row[trial_col])
-        if tt in left_vals:
-            code = 1
-        elif tt in right_vals:
-            code = 2
-        else:
-            continue
-        sample = int(round(float(row["onset"]) * sfreq))
-        rows.append([sample, 0, code])
-
-    if not rows:
-        return None, None
-    return np.array(rows, dtype=int), event_id
+    path = Path(edf_dir) / "liu2024_events.tsv"
+    if not path.exists():
+        resp = requests.get(LIU2024_EVENTS_URL, timeout=60)
+        resp.raise_for_status()
+        path.write_bytes(resp.content)
+    df = pd.read_csv(path, sep="\t")
+    hands = df.loc[df["value"] == 2, "trial_type"].astype(int).to_numpy()
+    if len(hands) != 40 or set(hands) != {1, 2}:
+        raise ValueError(f"Unexpected events file: {len(hands)} imagery trials")
+    return hands
 
 
-def _extract_liu2024_events(raw, edf_path):
+def _extract_liu2024_events(raw, hands):
     """
-    Extract MI events for a Liu2024 subject.
+    Find imagery onsets in the unnamed trigger channel and attach the hand.
 
-    Priority:
-      1. BIDS *_events.tsv companion file  (Liu2024 is a BIDS dataset)
-      2. EDF annotations (fallback)
+    The trigger codes mark the trial STAGE, not the hand. An earlier version
+    read codes 1 and 2 as left and right, which compared the instruction stage
+    with the imagery stage.
     """
-    # ── Strategy 1: BIDS TSV ──────────────────────────────────────────────
-    tsv_path = Path(str(edf_path)).with_name(
-        Path(edf_path).stem.replace("_eeg", "") + "_events.tsv"
-    )
-    if tsv_path.exists():
-        events, event_id = _events_from_bids_tsv(str(tsv_path), raw.info["sfreq"])
-        if events is not None and len(events) >= 4:
-            return events, event_id
-
-    # ── Strategy 2: unnamed trigger channel (Liu2024-specific) ───────────
-    # Liu2024 EDF files have no annotations. Events are stored in an
-    # unnamed channel (index 32) as integer µV steps: 1=left, 2=right, 3=other.
-    try:
-        data = raw.get_data()
-        for i in range(data.shape[0]):
-            codes = np.round(data[i] * 1e6).astype(int)
-            uniq  = np.unique(codes)
-            if 0 in uniq and 2 <= len(uniq) <= 10:
-                changes  = np.diff(codes, prepend=codes[0])
-                onsets   = np.where(changes > 0)[0]
-                ev_codes = codes[onsets]
-                mask     = np.isin(ev_codes, [1, 2])
-                if mask.sum() >= 4:
-                    ev = np.column_stack([onsets[mask],
-                                          np.zeros(mask.sum(), dtype=int),
-                                          ev_codes[mask]])
-                    return ev.astype(int), {"left_hand": 1, "right_hand": 2}
-    except Exception:
-        pass
-
-    # ── Strategy 3: EDF annotations ──────────────────────────────────────
-    try:
-        events, ann_id = mne.events_from_annotations(raw, verbose=False)
-        if len(events) == 0:
-            return None, None
-
-        left_codes  = [v for k, v in ann_id.items()
-                       if any(x in str(k).lower() for x in ("left", "769", "1"))]
-        right_codes = [v for k, v in ann_id.items()
-                       if any(x in str(k).lower() for x in ("right", "770", "2"))]
-
-        if left_codes and right_codes:
-            mi_id = {"left_hand": left_codes[0], "right_hand": right_codes[0]}
-            mask  = np.isin(events[:, 2], left_codes + right_codes)
-            return events[mask], mi_id
-
-        unique = sorted(set(events[:, 2]))
-        if len(unique) >= 2:
-            mi_id = {"left_hand": unique[0], "right_hand": unique[1]}
-            return events[np.isin(events[:, 2], unique[:2])], mi_id
-    except Exception:
-        pass
-
+    for i in range(len(raw.ch_names)):
+        codes = np.round(raw.get_data(picks=[i])[0] * 1e6).astype(int)
+        uniq = np.unique(codes)
+        if 0 in uniq and {1, 2} <= set(uniq) and len(uniq) <= 10:
+            onsets = np.where(np.diff(codes, prepend=codes[0]) > 0)[0]
+            onsets = onsets[codes[onsets] == 2]
+            if len(onsets) != len(hands):
+                return None, None      # cannot match trials to hands safely
+            events = np.column_stack([onsets + raw.first_samp,
+                                      np.zeros(len(onsets), dtype=int), hands])
+            return events, {"left_hand": 1, "right_hand": 2}
     return None, None
 
 
@@ -241,6 +170,7 @@ def preprocess_liu2024(edf_dir=LIU2024_DIR):
 
     print(f"  Found {len(edf_files)} EDF file(s) — Liu et al. 2024 stroke dataset")
 
+    hands = load_hand_labels(edf_dir)
     all_X, all_y, all_ids = [], [], []
     sfreq = ch_names = None
     n_skipped = 0
@@ -251,7 +181,7 @@ def preprocess_liu2024(edf_dir=LIU2024_DIR):
             raw = mne.io.read_raw_edf(str(edf_path), preload=True, verbose=False)
 
             # Extract events BEFORE channel selection (trigger ch would be dropped)
-            events, mi_event_id = _extract_liu2024_events(raw, edf_path)
+            events, mi_event_id = _extract_liu2024_events(raw, hands)
             if events is None or len(events) < 4:
                 print(f"    [{i}/{len(edf_files)}] {subj_id}: "
                       f"insufficient MI events ({0 if events is None else len(events)}), skipping")
